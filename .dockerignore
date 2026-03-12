@@ -1,0 +1,56 @@
+# ── Version control ───────────────────────────────────────────────────────────
+.git
+.gitignore
+.gitattributes
+
+# ── Secrets — NEVER bake into the image ───────────────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ── Python artefacts ──────────────────────────────────────────────────────────
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+*.egg-info
+*.egg
+dist/
+build/
+.eggs/
+
+# ── Virtual environments ──────────────────────────────────────────────────────
+.venv
+venv
+env
+.python-version
+uv.lock
+
+# ── Tests — not needed at runtime ─────────────────────────────────────────────
+tests/
+.pytest_cache
+.coverage
+htmlcov/
+coverage.xml
+
+# ── Data & generated artefacts — mounted as volumes at runtime ────────────────
+data/
+vector_store/
+
+# ── IDE & OS noise ────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ── Documentation ─────────────────────────────────────────────────────────────
+*.md
+docs/
+
+# ── Scripts (ingestion tools, not the API) ────────────────────────────────────
+scripts/
+
+# ── Stale requirements file (pyproject.toml is authoritative) ─────────────────
+requirements.txt

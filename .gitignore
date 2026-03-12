@@ -1,0 +1,46 @@
+# ── Python ─────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[oc]
+*.pyo
+build/
+dist/
+wheels/
+*.egg-info/
+.eggs/
+
+# ── Virtual environment ─────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+
+# ── uv ──────────────────────────────────────────────────────────────────────
+# uv.lock is intentionally TRACKED (pinned versions for reproducibility)
+# Nothing to ignore for uv itself
+
+# ── Pipeline outputs ─────────────────────────────────────────────────────────
+# The FAISS index and manifest are generated artifacts — do not commit them
+vector_store/
+
+# ── Input data ───────────────────────────────────────────────────────────────
+# Real documents (PDFs, books) are often large or proprietary — exclude them
+# Keep the folder structure by committing .gitkeep files inside each subfolder
+data/books/*.pdf
+data/notes/*.txt
+data/data_tables/*.csv
+
+# ── Test / coverage artifacts ────────────────────────────────────────────────
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ── IDE and OS files ─────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.DS_Store
+Thumbs.db
+
+# ── Environment / secrets ────────────────────────────────────────────────────
+.env
+.env.*
+*.key

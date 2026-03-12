@@ -1,0 +1,49 @@
+[project]
+name = "book-rag"
+version = "0.1.0"
+description = "RAG ingestion and query pipeline — load, chunk, embed, store, retrieve, and answer"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # Ingestion pipeline
+    "langchain>=0.3.0",
+    "langchain-community>=0.3.0",
+    "langchain-huggingface>=0.1.0",
+    "sentence-transformers>=3.0.0",
+    "pypdf>=4.0.0",
+    "pydantic>=2.0.0",
+    "python-dotenv>=1.2.2",
+    "chromadb>=1.5.5",
+    "langchain-chroma>=1.1.0",
+    # RAG pipeline
+    "langchain-groq>=0.2.0",
+    "cohere>=5.0.0",
+    "tiktoken>=0.7.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/app"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "fpdf2>=2.8.7",
+    "pytest>=8.0.0",
+    "pytest-mock>=3.14.0",
+    "pytest-timeout>=2.3.0",
+]
+
+[tool.pytest.ini_options]
+timeout = 120
+filterwarnings = [
+    # LangChain uses Pydantic V1 internals which are incompatible with Python 3.14+.
+    # This is a LangChain issue, not ours — suppress until they release a fix.
+    "ignore:Core Pydantic V1 functionality isn't compatible with Python 3.14:UserWarning",
+]
+markers = [
+    "integration: tests that use real files and real ChromaDB but stub the embedding model",
+    "slow: tests that load the full all-MiniLM-L6-v2 model (~90 MB, CPU inference)",
+]
