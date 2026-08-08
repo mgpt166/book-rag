@@ -4,29 +4,37 @@
 #
 # Responsibilities
 # ─────────────────
-#   1. Validate that at least one LLM API key is present (fail fast)
+#   1. Validate that the API key for the CONFIGURED provider is present (fail fast)
 #   2. Auto-calculate worker count from available CPUs if WORKERS is not set
 #   3. Hand off to gunicorn with exec so it becomes PID 1 and receives SIGTERM
 # =============================================================================
 
 set -e
 
-# ── 1. Fail-fast: require at least one LLM provider key ─────────────────────
+# ── 1. Fail-fast: require the key for the CONFIGURED provider ───────────────
+#
+# Checking for "any of the three" would let a container start with the wrong
+# provider's key: startup succeeds, /health reports pipeline_ready, and every
+# /ask returns 500. Ask the app which key it will actually read (single source
+# of truth: config.LLM_PROVIDER -> llm_service.PROVIDER_API_KEY_ENV) so the two
+# can never drift.
 
-HAS_LLM_KEY=0
-for key in ANTHROPIC_API_KEY OPENAI_API_KEY GROQ_API_KEY; do
-    eval val="\$$key"
-    if [ -n "$val" ]; then
-        HAS_LLM_KEY=1
-        break
-    fi
-done
+REQUIRED_KEY=$(python -c "from src.app.rag_pipeline.llm_service import LLMConfig; print(LLMConfig().api_key_env)") || {
+    echo "[entrypoint] ERROR: Could not determine the required API key." >&2
+    echo "[entrypoint] Check LLM_PROVIDER — supported: anthropic, openai, groq." >&2
+    exit 1
+}
 
-if [ "$HAS_LLM_KEY" = "0" ]; then
-    echo "[entrypoint] ERROR: No LLM API key found." >&2
-    echo "[entrypoint] Set at least one of: ANTHROPIC_API_KEY, OPENAI_API_KEY, GROQ_API_KEY" >&2
+eval REQUIRED_VAL="\$$REQUIRED_KEY"
+if [ -z "$REQUIRED_VAL" ]; then
+    echo "[entrypoint] ERROR: $REQUIRED_KEY is not set." >&2
+    echo "[entrypoint] The configured LLM provider requires it. Either set $REQUIRED_KEY," >&2
+    echo "[entrypoint] or set LLM_PROVIDER (anthropic|openai|groq) and LLM_MODEL to match" >&2
+    echo "[entrypoint] the key you do have." >&2
     exit 1
 fi
+
+echo "[entrypoint] LLM provider key present: $REQUIRED_KEY"
 
 # ── 2. Auto-size workers: (2 × CPU cores) + 1, capped at 8 ─────────────────
 

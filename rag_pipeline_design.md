@@ -2,7 +2,7 @@
 
 ## Overview
 
-A production-quality Retrieval-Augmented Generation (RAG) pipeline exposed via a FastAPI HTTP layer. Accepts a user question through the `/ask` endpoint, retrieves relevant document chunks from ChromaDB, optionally reranks them via Cohere, assembles a context window, and generates a grounded answer using Groq's LLaMA 3.1 model. All pipeline steps are independently testable, configurable, and fail gracefully. Every run is traced end-to-end in LangSmith.
+A production-quality Retrieval-Augmented Generation (RAG) pipeline exposed via a FastAPI HTTP layer. Accepts a user question through the `/ask` endpoint, retrieves relevant document chunks from ChromaDB, optionally reranks them via Cohere, assembles a context window, and generates a grounded answer using the configured LLM provider (Anthropic by default; OpenAI and Groq also supported). All pipeline steps are independently testable, configurable, and fail gracefully. Every run is traced end-to-end in LangSmith.
 
 ---
 
@@ -18,7 +18,7 @@ book_rag/
 │   └── app/
 │       ├── ingestion_pipeline/           # Document loading, chunking, embedding, storage
 │       └── rag_pipeline/
-│           ├── llm_service.py            # LangChain ChatGroq wrapper
+│           ├── llm_service.py            # Provider-agnostic LangChain chat wrapper
 │           ├── query_understanding.py    # Step 1 — Clean + rewrite user query
 │           ├── retriever.py              # Step 2 — ChromaDB similarity search
 │           ├── reranker.py               # Step 3 — Cohere cross-encoder rerank
@@ -32,7 +32,7 @@ book_rag/
 ├── tests/
 │   ├── unit/                             # Fast mocked unit tests (~2s total)
 │   ├── integration/                      # Real ChromaDB + stub embeddings (~10s)
-│   └── e2e/                              # Real model + real Groq API (~15-30s)
+│   └── e2e/                              # Real model + real provider API (~15-30s)
 ├── config.py                             # Project-wide defaults + env var setup
 ├── ingestion_pipeline_design.md          # Ingestion pipeline design
 ├── rag_pipeline_design.md                # This document
@@ -163,7 +163,7 @@ List[RetrievedChunk]         Top-n chunks reranked by Cohere cross-encoder
 Formatted Context String     Deduplicated, budget-trimmed, numbered passages
         │
         ▼  Step 5 — prompt_builder.py + llm_service.py
-LLM Answer                   Groq API call with system prompt + context + query
+LLM Answer                   Provider API call with system prompt + context + query
         │
         ▼  Step 6 — observability.py
 RAGResponse                  {answer, sources, metrics, error}
@@ -175,17 +175,20 @@ RAGResponse                  {answer, sources, metrics, error}
 
 ### `llm_service.py`
 
-Wraps LangChain's `ChatGroq` with a clean, testable interface.
+Wraps a LangChain chat model with a clean, testable interface. The provider is
+selected by `config.LLM_PROVIDER` and the client class is chosen in `_build_client()`:
+`ChatAnthropic`, `ChatOpenAI`, or `ChatGroq`.
 
 | Class | Responsibility |
 |---|---|
-| `LLMConfig` | Model name, temperature, max_tokens, timeout, API key env var |
+| `LLMConfig` | Provider, model name, temperature, max_tokens, timeout; API key env var is derived from the provider |
 | `TokenUsage` | Tracks input + output tokens per call |
 | `LLMResponse` | Structured return: content, usage, model name |
 | `LLMService` | Lazy client init, generate(), generate_with_messages(), error classification |
 
 **Key design decisions:**
-- Lazy init: `ChatGroq` is created on the first call to `_get_client()`, not at import time
+- Lazy init: the chat client is created on the first call to `_get_client()`, not at import time
+- Deferred imports: only the integration package for the configured provider is imported
 - Error classification: `_classify_error()` maps 401/429/timeout patterns to human-readable messages
 - Shared service: The orchestrator passes one `LLMService` instance to both `QueryProcessor` and `PromptBuilder`
 
@@ -329,7 +332,7 @@ RAGPipelineConfig(
     reranker_config = RerankerConfig(enabled=True, top_n=5, model="rerank-english-v3.0"),
     context_config  = ContextConfig(token_budget=3000, chars_per_token=4.0, include_source=True),
     prompt_config   = PromptConfig(),   # uses default SYSTEM_PROMPT
-    llm_config      = LLMConfig(model_name="llama-3.1-8b-instant", temperature=0.1, max_tokens=1024),
+    llm_config      = LLMConfig(),   # provider/model/temperature/max_tokens default from config.py
 )
 ```
 
@@ -346,7 +349,9 @@ Secrets live in `.env` (never committed to git).
 | `LANGCHAIN_PROJECT` | `config.py` | `book_rag` |
 | `HF_HUB_DISABLE_PROGRESS_BARS` | `config.py` | `1` |
 | `TOKENIZERS_PARALLELISM` | `config.py` | `false` |
-| `GROQ_API_KEY` | `.env` | — (required) |
+| `LLM_PROVIDER` | `config.py` (env-overridable) | `anthropic` |
+| `LLM_MODEL` | `config.py` (env-overridable) | `claude-sonnet-4-6` |
+| `ANTHROPIC_API_KEY` | `.env` | — (required when provider is `anthropic`) |
 | `COHERE_API_KEY` | `.env` | — (optional) |
 | `LANGCHAIN_API_KEY` | `.env` | — (required for LangSmith) |
 
@@ -354,7 +359,7 @@ Secrets live in `.env` (never committed to git).
 
 | Service | Environment Variable | Required |
 |---|---|---|
-| Groq (LLM) | `GROQ_API_KEY` | Yes — for answer generation |
+| LLM provider | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GROQ_API_KEY` | Yes — the one matching `LLM_PROVIDER`, for answer generation |
 | Cohere (Reranker) | `COHERE_API_KEY` | Optional — set `rerank=false` to skip |
 | LangSmith (Tracing) | `LANGCHAIN_API_KEY` | Optional — disable with `LANGCHAIN_TRACING_V2=false` |
 
@@ -368,11 +373,11 @@ Secrets live in `.env` (never committed to git).
 |---|---|---|---|---|
 | Unit | `tests/unit/` | ~2s | All mocked | `pytest tests/unit/` |
 | Integration | `tests/integration/` | ~10s | Real ChromaDB + stub embeddings | `pytest tests/integration/ -m "not slow"` |
-| E2E | `tests/e2e/` | ~15-30s | Real Groq + real ChromaDB | `pytest tests/e2e/` |
+| E2E | `tests/e2e/` | ~15-30s | Real provider API + real ChromaDB | `pytest tests/e2e/` |
 
 ### Unit Tests (`tests/unit/`)
 
-Every RAG pipeline module has a corresponding unit test file. All external dependencies (ChromaDB, HuggingFaceEmbeddings, ChatGroq, Cohere) are mocked with `unittest.mock`.
+Every RAG pipeline module has a corresponding unit test file. All external dependencies (ChromaDB, HuggingFaceEmbeddings, the chat client, Cohere) are mocked with `unittest.mock`.
 
 | Test file | Module tested | Key coverage |
 |---|---|---|
@@ -402,7 +407,7 @@ class _StubEmbeddings:
 |---|---|
 | `test_retrieval_pipeline.py` | RetrieverService with real ChromaDB, top_k, scores, ranks, FileNotFoundError |
 | `test_reranker_integration.py` | Disabled reranker (no API key), real Cohere API (marked `@pytest.mark.slow`) |
-| `test_llm_integration.py` | Mocked-client LLM tests + real Groq API tests (marked `@pytest.mark.slow`) |
+| `test_llm_integration.py` | Mocked-client LLM tests + real provider API tests (marked `@pytest.mark.slow`) |
 
 ### E2E Tests (`tests/e2e/`)
 
@@ -410,7 +415,7 @@ Full pipeline tests. All marked `@pytest.mark.slow`. Skipped automatically when 
 
 | Test file | Coverage |
 |---|---|
-| `test_full_pipeline.py` | Mocked-LLM full flow (no API key) + real Groq full flow |
+| `test_full_pipeline.py` | Mocked-LLM full flow (no API key) + real provider full flow |
 | `test_error_scenarios.py` | Retrieval failure, reranker fallback, LLM failure, missing API keys |
 | `test_pipeline_e2e.py` | Ingestion pipeline with real embedding model (requires model cache) |
 
@@ -441,7 +446,9 @@ fastapi           = ">=0.110.0"  # HTTP framework
 uvicorn           = ">=0.29.0"   # ASGI server
 
 # RAG pipeline
-langchain-groq    = ">=0.2.0"    # ChatGroq LangChain integration
+langchain-anthropic = ">=0.3.0"  # ChatAnthropic (default provider)
+langchain-openai  = ">=0.2.0"    # ChatOpenAI
+langchain-groq    = ">=0.2.0"    # ChatGroq
 langchain-chroma  = ">=0.1.0"    # ChromaDB LangChain integration
 langchain-community = ">=0.3.0"  # HuggingFaceEmbeddings
 langsmith         = ">=0.1.0"    # LangSmith tracing SDK
