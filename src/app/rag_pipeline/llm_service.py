@@ -32,6 +32,27 @@ PROVIDER_API_KEY_ENV: dict[str, str] = {
     "groq":      "GROQ_API_KEY",
 }
 
+# Model-ID prefixes that unambiguously identify a provider, used to catch a
+# provider/model mismatch at construction instead of at the first API call.
+#
+# Deliberately not an exhaustive model list — that would reject every new model
+# on release. A model is rejected only when it clearly belongs to a *different*
+# provider; anything unrecognised is allowed through.
+PROVIDER_MODEL_PREFIXES: dict[str, tuple[str, ...]] = {
+    "anthropic": ("claude-",),
+    "openai":    ("gpt-", "o1-", "o3-", "o4-", "chatgpt-"),
+    "groq":      ("llama", "mixtral", "gemma", "qwen", "deepseek", "moonshot"),
+}
+
+
+def _provider_owning_model(model_name: str) -> Optional[str]:
+    """Return the provider a model ID clearly belongs to, or None if unrecognised."""
+    name = model_name.lower()
+    for provider, prefixes in PROVIDER_MODEL_PREFIXES.items():
+        if name.startswith(prefixes):
+            return provider
+    return None
+
 
 # ── Configuration ──────────────────────────────────────────────────────────────
 
@@ -51,12 +72,25 @@ class LLMConfig:
     api_key_env: Optional[str] = None                    # Defaults to the provider's env var
 
     def __post_init__(self) -> None:
-        """Validate the provider and fill in its API key env var."""
+        """Validate the provider, check it against the model, and derive the key env var."""
         if self.provider not in PROVIDER_API_KEY_ENV:
             raise ValueError(
                 f"Unsupported LLM provider '{self.provider}'. "
                 f"Supported providers: {', '.join(sorted(PROVIDER_API_KEY_ENV))}."
             )
+
+        # Catch the half-changed configuration: switching provider without also
+        # switching model (or vice versa) would otherwise pass every startup
+        # check and fail on each individual request with a model-not-found error.
+        owner = _provider_owning_model(self.model_name)
+        if owner is not None and owner != self.provider:
+            raise ValueError(
+                f"Model '{self.model_name}' belongs to provider '{owner}', but the "
+                f"configured provider is '{self.provider}'. Set both to match — "
+                f"e.g. LLM_PROVIDER={owner} to keep this model, or change LLM_MODEL "
+                f"to a '{self.provider}' model."
+            )
+
         if self.api_key_env is None:
             self.api_key_env = PROVIDER_API_KEY_ENV[self.provider]
 
@@ -90,13 +124,22 @@ def _build_client(config: LLMConfig, api_key: str):
             timeout=config.timeout,
         )
 
-    from langchain_groq import ChatGroq
-    return ChatGroq(
-        model=config.model_name,
-        api_key=api_key,
-        temperature=config.temperature,
-        max_tokens=config.max_tokens,
-        timeout=config.timeout,
+    if config.provider == "groq":
+        from langchain_groq import ChatGroq
+        return ChatGroq(
+            model=config.model_name,
+            api_key=api_key,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            timeout=config.timeout,
+        )
+
+    # Unreachable via LLMConfig, which validates the provider. Explicit so that a
+    # provider added to PROVIDER_API_KEY_ENV without a branch here fails loudly
+    # instead of silently receiving a Groq client.
+    raise ValueError(
+        f"No client builder for LLM provider '{config.provider}'. "
+        f"Add a branch to _build_client()."
     )
 
 

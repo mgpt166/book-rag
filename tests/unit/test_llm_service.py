@@ -56,9 +56,16 @@ class TestLLMConfig:
 
     def test_api_key_env_derived_from_provider(self):
         """Each provider must resolve to its own API key env var."""
-        assert LLMConfig(provider="anthropic").api_key_env == "ANTHROPIC_API_KEY"
-        assert LLMConfig(provider="openai").api_key_env == "OPENAI_API_KEY"
-        assert LLMConfig(provider="groq").api_key_env == "GROQ_API_KEY"
+        # Models must match their provider — LLMConfig now rejects a mismatch.
+        assert LLMConfig(
+            provider="anthropic", model_name="claude-sonnet-4-6"
+        ).api_key_env == "ANTHROPIC_API_KEY"
+        assert LLMConfig(
+            provider="openai", model_name="gpt-4o"
+        ).api_key_env == "OPENAI_API_KEY"
+        assert LLMConfig(
+            provider="groq", model_name="llama-3.1-8b-instant"
+        ).api_key_env == "GROQ_API_KEY"
 
     def test_explicit_api_key_env_is_respected(self):
         """An explicit api_key_env must override the provider default."""
@@ -72,6 +79,63 @@ class TestLLMConfig:
     def test_config_provider_is_supported(self):
         """The provider declared in config.py must be one the service can build."""
         assert config.LLM_PROVIDER in PROVIDER_API_KEY_ENV
+
+    def test_config_provider_and_model_agree(self):
+        """config.py's declared provider and model must belong together."""
+        LLMConfig()  # raises if LLM_PROVIDER and LLM_MODEL disagree
+
+    @pytest.mark.parametrize(
+        "provider, model_name",
+        [
+            ("groq", "claude-sonnet-4-6"),      # the docker -e LLM_PROVIDER=groq case
+            ("openai", "claude-sonnet-4-6"),
+            ("anthropic", "llama-3.1-8b-instant"),
+            ("anthropic", "gpt-4o"),
+            ("groq", "GPT-4o"),                  # matching is case-insensitive
+        ],
+    )
+    def test_mismatched_provider_and_model_raise(self, provider, model_name):
+        """A model belonging to another provider must fail at construction."""
+        with pytest.raises(ValueError, match="belongs to provider"):
+            LLMConfig(provider=provider, model_name=model_name)
+
+    @pytest.mark.parametrize(
+        "provider, model_name",
+        [
+            ("anthropic", "claude-sonnet-4-6"),
+            ("openai", "gpt-4o"),
+            ("groq", "llama-3.1-8b-instant"),
+        ],
+    )
+    def test_matching_provider_and_model_are_accepted(self, provider, model_name):
+        assert LLMConfig(provider=provider, model_name=model_name).provider == provider
+
+    def test_unrecognised_model_is_allowed(self):
+        """
+        Validation must not reject model IDs it simply does not know about —
+        otherwise every newly released model breaks the app until the prefix
+        table is updated.
+        """
+        assert LLMConfig(provider="anthropic", model_name="some-future-model").model_name == (
+            "some-future-model"
+        )
+
+
+# ── _build_client ──────────────────────────────────────────────────────────────
+
+class TestBuildClientProviderCoverage:
+
+    def test_unhandled_provider_raises_instead_of_defaulting_to_groq(self):
+        """
+        A provider registered in PROVIDER_API_KEY_ENV but missing a branch in
+        _build_client() must fail loudly rather than silently get a Groq client.
+        """
+        from src.app.rag_pipeline import llm_service
+
+        cfg = LLMConfig(provider="groq", model_name="llama-3.1-8b-instant")
+        object.__setattr__(cfg, "provider", "unbranched-provider")
+        with pytest.raises(ValueError, match="No client builder"):
+            llm_service._build_client(cfg, "fake-key")
 
 
 # ── TokenUsage ─────────────────────────────────────────────────────────────────
@@ -218,7 +282,7 @@ class TestGetClient:
     @patch("src.app.rag_pipeline.llm_service.os.getenv", return_value=None)
     def test_missing_api_key_raises_environment_error(self, mock_getenv):
         """When the API key env var is not set, _get_client must raise EnvironmentError."""
-        service = LLMService(LLMConfig(provider="groq"))
+        service = LLMService(LLMConfig(provider="groq", model_name="llama-3.1-8b-instant"))
         with pytest.raises(EnvironmentError, match="GROQ_API_KEY"):
             service._get_client()
 
