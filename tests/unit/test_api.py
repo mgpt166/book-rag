@@ -307,3 +307,79 @@ class TestGlobalErrorHandler:
         )
         body = resp.json()
         assert body.get("request_id") == "err-trace-id"
+
+
+# ── POST /ask — event loop is not blocked ─────────────────────────────────────
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+class TestAskDoesNotBlockEventLoop:
+    """
+    /ask runs the synchronous pipeline in a worker thread. Regression guard: if
+    run() is ever called directly from the coroutine again, the event loop is
+    blocked for the length of the pipeline and /health cannot answer — which is
+    what trips the Docker healthcheck under load.
+
+    The assertion has to be on wall-clock time. A blocked event loop also freezes
+    asyncio's timers, so asyncio.wait_for cannot fire while the block is in
+    progress and would not catch this; only elapsed time separates the two cases.
+    """
+
+    BLOCK_SECONDS = 3.0      # how long the fake pipeline holds its thread
+    HEALTH_DEADLINE = 1.5    # /health must answer well inside the block
+
+    @pytest.mark.anyio
+    async def test_health_responds_while_ask_is_in_flight(self):
+        import asyncio
+        import threading
+        import time
+
+        import httpx
+        import src.api.dependencies as deps
+
+        release_ask = threading.Event()
+
+        def slow_run(query, **kwargs):
+            release_ask.wait(timeout=30)
+            return _make_rag_response()
+
+        mock_orchestrator = MagicMock()
+        mock_orchestrator.run.side_effect = slow_run
+
+        # Released from a plain thread, so it fires even if the loop is blocked.
+        timer = threading.Timer(self.BLOCK_SECONDS, release_ask.set)
+        timer.daemon = True
+
+        original = deps._orchestrator
+        deps._orchestrator = mock_orchestrator
+        try:
+            from src.api.main import app
+
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+                started = time.monotonic()
+                timer.start()
+                ask = asyncio.create_task(c.post("/ask", json={"query": "slow one"}))
+                await asyncio.sleep(0.1)  # let /ask reach the pipeline
+
+                health = await c.get("/health")
+                elapsed = time.monotonic() - started
+
+                assert health.status_code == 200
+                assert health.json()["pipeline_ready"] is True
+                assert elapsed < self.HEALTH_DEADLINE, (
+                    f"/health took {elapsed:.2f}s while /ask was in flight — the event "
+                    f"loop was blocked by the synchronous pipeline "
+                    f"(expected well under {self.HEALTH_DEADLINE}s)"
+                )
+
+                ask_response = await ask
+                assert ask_response.status_code == 200
+                mock_orchestrator.run.assert_called_once()
+        finally:
+            timer.cancel()
+            release_ask.set()
+            deps._orchestrator = original
