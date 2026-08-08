@@ -63,13 +63,16 @@ EMBEDDING_BATCH_SIZE: int = 32
 # These settings are used by the query pipeline (run_query.py) when answering
 # questions against the vector index built by the ingestion pipeline.
 
-# LLM provider: "anthropic" or "openai"
-LLM_PROVIDER: str = "anthropic"
+# LLM provider: "anthropic", "openai", or "groq".
+# Overridable at deploy time so a container can switch providers without a rebuild.
+LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "anthropic")
 
-# Model ID to use for answer generation.
+# Model ID to use for answer generation. Must belong to LLM_PROVIDER — a mismatched
+# pair fails at generation time, not at startup.
 # Anthropic options: "claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"
 # OpenAI options:    "gpt-4o", "gpt-4o-mini"
-LLM_MODEL: str = "claude-sonnet-4-6"
+# Groq options:      "llama-3.1-8b-instant"
+LLM_MODEL: str = os.getenv("LLM_MODEL", "claude-sonnet-4-6")
 
 # Maximum number of tokens the LLM is allowed to generate in its answer.
 LLM_MAX_TOKENS: int = 1024

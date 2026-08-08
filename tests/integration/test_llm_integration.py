@@ -1,16 +1,17 @@
 """
-Integration tests for LLMService with the real Groq API.
+Integration tests for LLMService against the real provider API.
 
-These tests require a real GROQ_API_KEY environment variable.
-They are marked @pytest.mark.slow and skipped when the key is absent.
+The provider under test is whichever one config.py declares (LLM_PROVIDER), so
+these tests follow the app's configuration rather than pinning one vendor. They
+are marked @pytest.mark.slow and skipped when that provider's key is absent.
 
 Test coverage:
-  - LLMService.generate() returns a non-empty string from Groq
+  - LLMService.generate() returns a non-empty string from the provider
   - Token usage is populated (input_tokens > 0, output_tokens > 0)
   - Model name is reflected in the response
   - generate_with_messages() works with system + user roles
   - RuntimeError is raised for invalid API key (bad key, not missing)
-  - LLMService with enabled=False (mocked client) works without a real key
+  - LLMService with a mocked client works without a real key
 """
 
 import os
@@ -23,7 +24,7 @@ from src.app.rag_pipeline.llm_service import LLMConfig, LLMResponse, LLMService,
 # ── No-API tests (mocked client) ──────────────────────────────────────────────
 
 class TestLLMServiceMocked:
-    """These tests do not require a Groq API key — client is mocked."""
+    """These tests do not require an API key — the client is mocked."""
 
     def _make_service(self, response_content: str = "mock answer") -> LLMService:
         service = LLMService(LLMConfig())
@@ -106,26 +107,30 @@ class TestLLMServiceMocked:
             service.generate("test")
 
 
-# ── Real Groq API tests ────────────────────────────────────────────────────────
+# ── Real provider API tests ───────────────────────────────────────────────────
 
 @pytest.mark.slow
 class TestLLMServiceIntegration:
-    """Requires GROQ_API_KEY. Marked slow — skipped in normal test runs."""
+    """
+    Hits the real API of the provider configured in config.py.
+    Marked slow — skipped in normal test runs and when the key is absent.
+    """
 
     @pytest.fixture(autouse=True)
     def skip_if_no_api_key(self):
-        if not os.getenv("GROQ_API_KEY"):
-            pytest.skip("GROQ_API_KEY not set — skipping Groq integration tests")
+        api_key_env = LLMConfig().api_key_env
+        if not os.getenv(api_key_env):
+            pytest.skip(f"{api_key_env} not set — skipping live provider tests")
 
     def test_generate_returns_non_empty_answer(self):
-        """Real Groq call must return a non-empty answer string."""
+        """A real call must return a non-empty answer string."""
         service = LLMService(LLMConfig(max_tokens=64))
         result = service.generate("What is 2 + 2? Answer in one word.")
         assert isinstance(result.content, str)
         assert len(result.content.strip()) > 0
 
     def test_generate_token_usage_populated(self):
-        """Real Groq call must return positive token counts."""
+        """A real call must return positive token counts."""
         service = LLMService(LLMConfig(max_tokens=64))
         result = service.generate("Say 'hello'.")
         assert result.usage.input_tokens > 0
@@ -139,13 +144,13 @@ class TestLLMServiceIntegration:
 
     def test_generate_model_name_in_response(self):
         """Response model field must match the configured model name."""
-        config = LLMConfig(model_name="llama-3.1-8b-instant", max_tokens=32)
+        config = LLMConfig(max_tokens=32)
         service = LLMService(config)
         result = service.generate("Say 'test'.")
-        assert result.model == "llama-3.1-8b-instant"
+        assert result.model == config.model_name
 
     def test_generate_with_messages_system_role_affects_output(self):
-        """System message should be passed to Groq and influence the response."""
+        """System message should be passed to the provider and influence the response."""
         service = LLMService(LLMConfig(max_tokens=64))
         messages = [
             {"role": "system", "content": "You are a pirate. Always respond with 'Arrr'."},

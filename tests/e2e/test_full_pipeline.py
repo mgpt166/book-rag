@@ -196,19 +196,21 @@ class TestFullPipelineWithMockedLLM:
 @pytest.mark.slow
 class TestFullPipelineWithRealLLM:
     """
-    Full pipeline with real Groq API.
-    Requires GROQ_API_KEY. Marked slow — skipped in normal test runs.
+    Full pipeline against the real API of the provider configured in config.py.
+    Marked slow — skipped in normal test runs and when the key is absent.
     Uses stub embeddings to avoid the model download.
     """
 
     @pytest.fixture(autouse=True)
     def skip_if_no_api_key(self):
-        if not os.getenv("GROQ_API_KEY"):
-            pytest.skip("GROQ_API_KEY not set — skipping full pipeline e2e tests")
+        from src.app.rag_pipeline.llm_service import LLMConfig
+        api_key_env = LLMConfig().api_key_env
+        if not os.getenv(api_key_env):
+            pytest.skip(f"{api_key_env} not set — skipping full pipeline e2e tests")
 
     @pytest.fixture()
     def real_orchestrator(self, tmp_path):
-        """Orchestrator with real Groq LLM + real ChromaDB + stub embeddings + disabled reranker."""
+        """Orchestrator with real LLM + real ChromaDB + stub embeddings + disabled reranker."""
         import hashlib, random
         from src.app.ingestion_pipeline.vectordb_factory import ChromaVectorStore
         from langchain_core.documents import Document

@@ -82,6 +82,8 @@ RUN pip install --no-cache-dir \
     "python-dotenv>=1.2.2" \
     "chromadb>=1.5.5" \
     "langchain-chroma>=1.1.0" \
+    "langchain-anthropic>=0.3.0" \
+    "langchain-openai>=0.2.0" \
     "langchain-groq>=0.2.0" \
     "cohere>=5.0.0" \
     "tiktoken>=0.7.0" \

@@ -33,7 +33,7 @@ METRICS TRACKED PER RUN
   │   ├── retrieve              ChromaDB similarity search
   │   ├── rerank                Cohere cross-encoder rerank
   │   ├── context_build         Dedup, trim, format context
-  │   └── llm_generate          Groq LLM call
+  │   └── llm_generate          LLM call
   │
   ├── Token usage
   │   ├── input_tokens    Tokens sent to the LLM (prompt)
