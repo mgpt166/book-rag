@@ -18,6 +18,7 @@ API key: COHERE_API_KEY environment variable
 
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from typing import Optional
 
@@ -64,6 +65,7 @@ class RerankerService:
     def __init__(self, config: Optional[RerankerConfig] = None) -> None:
         self._config = config or RerankerConfig()
         self._client = None   # Lazy initialisation
+        self._client_lock = threading.Lock()
 
     @property
     def top_n(self) -> int:
@@ -73,19 +75,27 @@ class RerankerService:
     # ── Lazy client initialisation ─────────────────────────────────────────────
 
     def _get_client(self):
-        """Lazily initialise the Cohere client on first use."""
-        if self._client is None:
-            import cohere
+        """
+        Lazily initialise the Cohere client on first use.
 
-            api_key = os.getenv(self._config.api_key_env)
-            if not api_key:
-                raise EnvironmentError(
-                    f"Environment variable '{self._config.api_key_env}' is not set. "
-                    f"Set it to your Cohere API key, or set RerankerConfig(enabled=False) "
-                    f"to skip reranking."
-                )
-            self._client = cohere.Client(api_key=api_key)
-            logger.info(f"Cohere reranker initialised: model={self._config.model}")
+        Double-checked locking: the service is shared across requests and /ask
+        runs in a worker thread, so concurrent cold-start requests must not each
+        build a client.
+        """
+        if self._client is None:
+            with self._client_lock:
+                if self._client is None:
+                    import cohere
+
+                    api_key = os.getenv(self._config.api_key_env)
+                    if not api_key:
+                        raise EnvironmentError(
+                            f"Environment variable '{self._config.api_key_env}' is not set. "
+                            f"Set it to your Cohere API key, or set RerankerConfig(enabled=False) "
+                            f"to skip reranking."
+                        )
+                    self._client = cohere.Client(api_key=api_key)
+                    logger.info(f"Cohere reranker initialised: model={self._config.model}")
         return self._client
 
     # ── Public interface ───────────────────────────────────────────────────────

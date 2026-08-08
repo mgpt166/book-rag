@@ -34,6 +34,7 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -215,7 +216,15 @@ async def ask(
     # The injected orchestrator is the singleton warmed at startup — it holds the
     # embedding model and LLM client. Per-request retrieval settings are passed to
     # run() rather than rebuilding the pipeline (which would reload the model).
-    rag_response = orchestrator.run(
+    #
+    # run() is synchronous and spends seconds in blocking I/O (ChromaDB, Cohere,
+    # the LLM). Calling it directly from this coroutine would block the event
+    # loop for that whole time, serialising every request on the worker and
+    # stalling /health past the Docker healthcheck timeout. Offloading to a
+    # worker thread keeps the loop free; the pipeline's lazy caches are lock-
+    # guarded for the concurrent access this introduces.
+    rag_response = await run_in_threadpool(
+        orchestrator.run,
         body.query,
         top_k=body.top_k,
         top_n=body.top_n,

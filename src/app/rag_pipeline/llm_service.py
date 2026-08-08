@@ -14,6 +14,7 @@ API keys are read from the environment — never hardcoded, never in config.py.
 
 import logging
 import os
+import threading
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -140,24 +141,34 @@ class LLMService:
     def __init__(self, config: Optional[LLMConfig] = None) -> None:
         self._config = config or LLMConfig()
         self._client = None   # Lazy initialisation — loaded on first call
+        self._client_lock = threading.Lock()
 
     # ── Lazy client initialisation ─────────────────────────────────────────────
 
     def _get_client(self):
-        """Lazily initialise the provider's chat client on first use."""
+        """
+        Lazily initialise the provider's chat client on first use.
+
+        The service is shared across requests, and /ask now runs in a worker
+        thread, so several threads can reach this at once on a cold start.
+        Double-checked locking keeps construction to exactly one client without
+        paying for a lock on the hot path.
+        """
         if self._client is None:
-            api_key = os.getenv(self._config.api_key_env)
-            if not api_key:
-                raise EnvironmentError(
-                    f"Environment variable '{self._config.api_key_env}' is not set. "
-                    f"Set it to your {self._config.provider} API key before running "
-                    f"the RAG pipeline."
-                )
-            self._client = _build_client(self._config, api_key)
-            logger.info(
-                f"LLM client initialised: provider={self._config.provider}  "
-                f"model={self._config.model_name}"
-            )
+            with self._client_lock:
+                if self._client is None:
+                    api_key = os.getenv(self._config.api_key_env)
+                    if not api_key:
+                        raise EnvironmentError(
+                            f"Environment variable '{self._config.api_key_env}' is not set. "
+                            f"Set it to your {self._config.provider} API key before running "
+                            f"the RAG pipeline."
+                        )
+                    self._client = _build_client(self._config, api_key)
+                    logger.info(
+                        f"LLM client initialised: provider={self._config.provider}  "
+                        f"model={self._config.model_name}"
+                    )
         return self._client
 
     # ── Public interface ───────────────────────────────────────────────────────
