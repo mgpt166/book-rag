@@ -91,12 +91,25 @@ class RAGPipelineOrchestrator:
 
     # ── Public entry point ─────────────────────────────────────────────────────
 
-    def run(self, query: str) -> RAGResponse:
+    def run(
+        self,
+        query: str,
+        top_k: Optional[int] = None,
+        top_n: Optional[int] = None,
+        rerank: Optional[bool] = None,
+    ) -> RAGResponse:
         """
         Run the full RAG pipeline for a user query.
 
         Args:
-            query: Raw user question (any length, any whitespace).
+            query:  Raw user question (any length, any whitespace).
+            top_k:  Overrides the configured retrieval depth for this call only.
+            top_n:  Overrides the configured rerank depth for this call only.
+            rerank: Overrides the configured rerank toggle for this call only.
+
+        The three overrides let one orchestrator — holding the expensive
+        embedding model and LLM client — serve requests with different
+        retrieval settings, instead of rebuilding the pipeline per request.
 
         Returns:
             RAGResponse with answer, sources, and metrics.
@@ -122,7 +135,7 @@ class RAGPipelineOrchestrator:
         # ── Step 2: Retrieve ───────────────────────────────────────────────────
         try:
             tracer.start("retrieve")
-            retrieved_chunks = self._retriever.retrieve(processed_query)
+            retrieved_chunks = self._retriever.retrieve(processed_query, top_k=top_k)
             tracer.stop("retrieve")
         except Exception as exc:
             logger.error(f"Retrieval failed: {exc}")
@@ -140,14 +153,17 @@ class RAGPipelineOrchestrator:
             )
 
         # ── Step 3: Rerank ─────────────────────────────────────────────────────
+        effective_top_n = top_n if top_n is not None else self._reranker.top_n
         try:
             tracer.start("rerank")
-            reranked_chunks = self._reranker.rerank(processed_query, retrieved_chunks)
+            reranked_chunks = self._reranker.rerank(
+                processed_query, retrieved_chunks, top_n=top_n, enabled=rerank
+            )
             tracer.stop("rerank")
         except Exception as exc:
             logger.error(f"Reranking failed: {exc} — using retriever order")
             tracer.stop("rerank")
-            reranked_chunks = retrieved_chunks[: self._reranker._config.top_n]
+            reranked_chunks = retrieved_chunks[:effective_top_n]
 
         # ── Step 4: Build context ──────────────────────────────────────────────
         tracer.start("context_build")

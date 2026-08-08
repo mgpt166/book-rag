@@ -2,13 +2,14 @@
 LLM service module — Step 6 of the RAG pipeline.
 
 Responsibilities:
-  - Wrap ChatGroq (LangChain) for API-based access to open-source LLMs
+  - Wrap a LangChain chat model for API-based access to a hosted LLM
   - Provide a clean interface: generate(prompt) and generate_with_messages(messages)
   - Track and return token usage (input + output tokens)
   - Handle API errors gracefully: timeouts, rate limits, invalid keys
 
-Model used: llama-3.1-8b-instant (fast, capable, free tier available on Groq)
-API key:    GROQ_API_KEY environment variable (never hardcoded)
+Provider and model come from config.py (LLM_PROVIDER / LLM_MODEL) so there is a
+single place to change them. Supported providers: anthropic, openai, groq.
+API keys are read from the environment — never hardcoded, never in config.py.
 """
 
 import logging
@@ -18,19 +19,84 @@ from typing import Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+import config as project_config
+
 logger = logging.getLogger(__name__)
+
+# Environment variable holding the API key for each supported provider.
+# Adding a provider means adding one entry here and one branch in _build_client().
+PROVIDER_API_KEY_ENV: dict[str, str] = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai":    "OPENAI_API_KEY",
+    "groq":      "GROQ_API_KEY",
+}
 
 
 # ── Configuration ──────────────────────────────────────────────────────────────
 
 @dataclass
 class LLMConfig:
-    """Configuration for the LLM service."""
-    model_name: str = "llama-3.1-8b-instant"   # Groq-hosted open-source model
-    temperature: float = 0.1                     # Low = factual; 0.0 = deterministic
-    max_tokens: int = 1024                        # Max tokens in the response
-    timeout: int = 30                             # Request timeout in seconds
-    api_key_env: str = "GROQ_API_KEY"            # Environment variable holding the key
+    """
+    Configuration for the LLM service.
+
+    Defaults come from config.py — change LLM_PROVIDER / LLM_MODEL there and it
+    takes effect everywhere. Override individual fields for tests or one-offs.
+    """
+    provider: str = project_config.LLM_PROVIDER          # anthropic | openai | groq
+    model_name: str = project_config.LLM_MODEL           # Provider-specific model ID
+    temperature: float = project_config.LLM_TEMPERATURE  # 0.0 = deterministic and factual
+    max_tokens: int = project_config.LLM_MAX_TOKENS      # Max tokens in the response
+    timeout: int = 30                                    # Request timeout in seconds
+    api_key_env: Optional[str] = None                    # Defaults to the provider's env var
+
+    def __post_init__(self) -> None:
+        """Validate the provider and fill in its API key env var."""
+        if self.provider not in PROVIDER_API_KEY_ENV:
+            raise ValueError(
+                f"Unsupported LLM provider '{self.provider}'. "
+                f"Supported providers: {', '.join(sorted(PROVIDER_API_KEY_ENV))}."
+            )
+        if self.api_key_env is None:
+            self.api_key_env = PROVIDER_API_KEY_ENV[self.provider]
+
+
+# ── Client construction ────────────────────────────────────────────────────────
+
+def _build_client(config: LLMConfig, api_key: str):
+    """
+    Build the LangChain chat client for the configured provider.
+
+    Imports are deferred so that only the provider actually in use needs its
+    integration package installed.
+    """
+    if config.provider == "anthropic":
+        from langchain_anthropic import ChatAnthropic
+        return ChatAnthropic(
+            model=config.model_name,
+            api_key=api_key,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            timeout=config.timeout,
+        )
+
+    if config.provider == "openai":
+        from langchain_openai import ChatOpenAI
+        return ChatOpenAI(
+            model=config.model_name,
+            api_key=api_key,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            timeout=config.timeout,
+        )
+
+    from langchain_groq import ChatGroq
+    return ChatGroq(
+        model=config.model_name,
+        api_key=api_key,
+        temperature=config.temperature,
+        max_tokens=config.max_tokens,
+        timeout=config.timeout,
+    )
 
 
 # ── Token usage dataclass ──────────────────────────────────────────────────────
@@ -60,7 +126,10 @@ class LLMResponse:
 
 class LLMService:
     """
-    Wraps LangChain's ChatGroq with a clean, testable interface.
+    Wraps a LangChain chat model with a clean, testable interface.
+
+    The provider is chosen by config (anthropic / openai / groq); callers only
+    ever see generate() and generate_with_messages().
 
     Usage:
         service = LLMService(LLMConfig())
@@ -75,24 +144,20 @@ class LLMService:
     # ── Lazy client initialisation ─────────────────────────────────────────────
 
     def _get_client(self):
-        """Lazily initialise the ChatGroq client on first use."""
+        """Lazily initialise the provider's chat client on first use."""
         if self._client is None:
-            from langchain_groq import ChatGroq
-
             api_key = os.getenv(self._config.api_key_env)
             if not api_key:
                 raise EnvironmentError(
                     f"Environment variable '{self._config.api_key_env}' is not set. "
-                    f"Set it to your Groq API key before running the RAG pipeline."
+                    f"Set it to your {self._config.provider} API key before running "
+                    f"the RAG pipeline."
                 )
-            self._client = ChatGroq(
-                model=self._config.model_name,
-                api_key=api_key,
-                temperature=self._config.temperature,
-                max_tokens=self._config.max_tokens,
-                timeout=self._config.timeout,
+            self._client = _build_client(self._config, api_key)
+            logger.info(
+                f"LLM client initialised: provider={self._config.provider}  "
+                f"model={self._config.model_name}"
             )
-            logger.info(f"LLM client initialised: model={self._config.model_name}")
         return self._client
 
     # ── Public interface ───────────────────────────────────────────────────────
@@ -131,7 +196,9 @@ class LLMService:
         try:
             result = client.invoke(lc_messages)
         except Exception as exc:
-            error_msg = self._classify_error(exc)
+            error_msg = self._classify_error(
+                exc, provider=self._config.provider, api_key_env=self._config.api_key_env
+            )
             logger.error(f"LLM call failed: {error_msg}")
             raise RuntimeError(error_msg) from exc
 
@@ -172,13 +239,20 @@ class LLMService:
         )
 
     @staticmethod
-    def _classify_error(exc: Exception) -> str:
+    def _classify_error(
+        exc: Exception,
+        provider: str = "LLM",
+        api_key_env: str = "the API key environment variable",
+    ) -> str:
         """Return a human-readable error message for common API failures."""
         msg = str(exc).lower()
         if "401" in msg or "authentication" in msg or "api key" in msg:
-            return f"Invalid or missing Groq API key. Check GROQ_API_KEY. Detail: {exc}"
+            return (
+                f"Invalid or missing {provider} API key. "
+                f"Check {api_key_env}. Detail: {exc}"
+            )
         if "429" in msg or "rate limit" in msg:
-            return f"Groq API rate limit exceeded. Retry after a short delay. Detail: {exc}"
+            return f"{provider} API rate limit exceeded. Retry after a short delay. Detail: {exc}"
         if "timeout" in msg or "timed out" in msg:
-            return f"Groq API request timed out. Detail: {exc}"
-        return f"Groq API call failed: {exc}"
+            return f"{provider} API request timed out. Detail: {exc}"
+        return f"{provider} API call failed: {exc}"

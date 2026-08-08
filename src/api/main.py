@@ -212,16 +212,15 @@ async def ask(
         },
     )
 
-    from src.api.dependencies import build_orchestrator
-    import config as cfg
-    per_request_orchestrator = build_orchestrator(
-        store_path=cfg.STORE_PATH,
+    # The injected orchestrator is the singleton warmed at startup — it holds the
+    # embedding model and LLM client. Per-request retrieval settings are passed to
+    # run() rather than rebuilding the pipeline (which would reload the model).
+    rag_response = orchestrator.run(
+        body.query,
         top_k=body.top_k,
         top_n=body.top_n,
         rerank=body.rerank,
     )
-
-    rag_response = per_request_orchestrator.run(body.query)
 
     logger.info(
         "ask request completed",

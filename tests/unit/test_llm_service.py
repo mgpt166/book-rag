@@ -12,7 +12,7 @@ Coverage:
   - LLMService._classify_error: maps HTTP-style error strings to categories
   - LLMService._to_langchain_messages: converts role dicts to LangChain objects
 
-All external dependencies (ChatGroq, os.getenv) are mocked.
+All external dependencies (the chat client, os.getenv) are mocked.
 """
 
 from unittest.mock import MagicMock, patch
@@ -20,7 +20,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 
+import config
 from src.app.rag_pipeline.llm_service import (
+    PROVIDER_API_KEY_ENV,
     LLMConfig,
     LLMResponse,
     LLMService,
@@ -32,25 +34,44 @@ from src.app.rag_pipeline.llm_service import (
 
 class TestLLMConfig:
 
-    def test_default_model_name(self):
-        """Default model should be the fast Groq-hosted llama model."""
-        assert LLMConfig().model_name == "llama-3.1-8b-instant"
+    def test_default_provider_comes_from_config(self):
+        """The provider must be driven by config.py, not hardcoded in the service."""
+        assert LLMConfig().provider == config.LLM_PROVIDER
 
-    def test_default_temperature(self):
+    def test_default_model_name_comes_from_config(self):
+        """The model must be driven by config.py, not hardcoded in the service."""
+        assert LLMConfig().model_name == config.LLM_MODEL
+
+    def test_default_temperature_comes_from_config(self):
         """Default temperature should favour factual, low-creativity output."""
-        assert LLMConfig().temperature == 0.1
+        assert LLMConfig().temperature == config.LLM_TEMPERATURE
 
-    def test_default_max_tokens(self):
-        """Default max_tokens should be 1024."""
-        assert LLMConfig().max_tokens == 1024
+    def test_default_max_tokens_comes_from_config(self):
+        """Default max_tokens should come from config.py."""
+        assert LLMConfig().max_tokens == config.LLM_MAX_TOKENS
 
     def test_default_timeout(self):
         """Default timeout should be 30 seconds."""
         assert LLMConfig().timeout == 30
 
-    def test_default_api_key_env(self):
-        """Default API key env var name should be GROQ_API_KEY."""
-        assert LLMConfig().api_key_env == "GROQ_API_KEY"
+    def test_api_key_env_derived_from_provider(self):
+        """Each provider must resolve to its own API key env var."""
+        assert LLMConfig(provider="anthropic").api_key_env == "ANTHROPIC_API_KEY"
+        assert LLMConfig(provider="openai").api_key_env == "OPENAI_API_KEY"
+        assert LLMConfig(provider="groq").api_key_env == "GROQ_API_KEY"
+
+    def test_explicit_api_key_env_is_respected(self):
+        """An explicit api_key_env must override the provider default."""
+        assert LLMConfig(api_key_env="CUSTOM_KEY").api_key_env == "CUSTOM_KEY"
+
+    def test_unsupported_provider_raises(self):
+        """An unknown provider must fail loudly at construction, not at call time."""
+        with pytest.raises(ValueError, match="Unsupported LLM provider"):
+            LLMConfig(provider="not-a-provider")
+
+    def test_config_provider_is_supported(self):
+        """The provider declared in config.py must be one the service can build."""
+        assert config.LLM_PROVIDER in PROVIDER_API_KEY_ENV
 
 
 # ── TokenUsage ─────────────────────────────────────────────────────────────────
@@ -197,19 +218,48 @@ class TestGetClient:
     @patch("src.app.rag_pipeline.llm_service.os.getenv", return_value=None)
     def test_missing_api_key_raises_environment_error(self, mock_getenv):
         """When the API key env var is not set, _get_client must raise EnvironmentError."""
-        service = LLMService(LLMConfig())
+        service = LLMService(LLMConfig(provider="groq"))
         with pytest.raises(EnvironmentError, match="GROQ_API_KEY"):
+            service._get_client()
+
+    @patch("src.app.rag_pipeline.llm_service.os.getenv", return_value=None)
+    def test_missing_key_error_names_the_configured_provider(self, mock_getenv):
+        """The error must point at the env var for the provider actually configured."""
+        service = LLMService(LLMConfig(provider="anthropic"))
+        with pytest.raises(EnvironmentError, match="ANTHROPIC_API_KEY"):
             service._get_client()
 
     @patch("src.app.rag_pipeline.llm_service.os.getenv", return_value="fake-key")
     def test_client_is_created_and_cached(self, mock_getenv):
         """After the first call, _client must be set and reused on subsequent calls."""
-        mock_chat_groq = MagicMock()
-        with patch.dict("sys.modules", {"langchain_groq": MagicMock(ChatGroq=mock_chat_groq)}):
+        with patch("src.app.rag_pipeline.llm_service._build_client") as mock_build:
+            mock_build.return_value = MagicMock()
             service = LLMService(LLMConfig())
             client1 = service._get_client()
             client2 = service._get_client()
         assert client1 is client2
+        assert mock_build.call_count == 1
+
+    @pytest.mark.parametrize(
+        "provider, module_name, class_name",
+        [
+            ("anthropic", "langchain_anthropic", "ChatAnthropic"),
+            ("openai", "langchain_openai", "ChatOpenAI"),
+            ("groq", "langchain_groq", "ChatGroq"),
+        ],
+    )
+    @patch("src.app.rag_pipeline.llm_service.os.getenv", return_value="fake-key")
+    def test_each_provider_builds_its_own_client(
+        self, mock_getenv, provider, module_name, class_name
+    ):
+        """Each provider must construct the matching LangChain chat class."""
+        mock_class = MagicMock()
+        with patch.dict("sys.modules", {module_name: MagicMock(**{class_name: mock_class})}):
+            service = LLMService(LLMConfig(provider=provider, model_name="some-model"))
+            service._get_client()
+        mock_class.assert_called_once()
+        assert mock_class.call_args.kwargs["model"] == "some-model"
+        assert mock_class.call_args.kwargs["api_key"] == "fake-key"
 
 
 # ── LLMService.generate ────────────────────────────────────────────────────────

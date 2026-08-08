@@ -101,12 +101,15 @@ class RetrieverService:
 
     # ── Public interface ───────────────────────────────────────────────────────
 
-    def retrieve(self, query: str) -> list[RetrievedChunk]:
+    def retrieve(self, query: str, top_k: Optional[int] = None) -> list[RetrievedChunk]:
         """
         Retrieve the top-k most relevant chunks for a query.
 
         Args:
             query: The processed (cleaned/rewritten) user query.
+            top_k: Overrides the configured top_k for this call only. Lets a single
+                   shared service instance serve per-request values without
+                   rebuilding the embedding model.
 
         Returns:
             List of RetrievedChunk objects sorted by score descending.
@@ -119,16 +122,18 @@ class RetrieverService:
         if not query or not query.strip():
             raise ValueError("Query cannot be empty")
 
+        effective_top_k = top_k if top_k is not None else self._config.top_k
+
         logger.info("─" * 60)
         logger.info("STEP 2/7  RETRIEVE")
         logger.info(f"  Query : '{query[:100]}{'...' if len(query) > 100 else ''}'")
-        logger.info(f"  top_k : {self._config.top_k}")
+        logger.info(f"  top_k : {effective_top_k}")
 
         vectorstore = self._get_vectorstore()
 
         try:
             results = vectorstore.similarity_search_with_relevance_scores(
-                query, k=self._config.top_k
+                query, k=effective_top_k
             )
         except Exception as exc:
             raise RuntimeError(f"ChromaDB similarity search failed: {exc}") from exc

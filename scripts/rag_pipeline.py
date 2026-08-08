@@ -7,7 +7,8 @@ the command-line interface and startup code.
 
 Prerequisites:
   1. Run scripts/ingestion_pipeline.py first to build the vector store.
-  2. Set GROQ_API_KEY environment variable (required for answer generation).
+  2. Set the API key for the configured LLM provider (see config.LLM_PROVIDER),
+     e.g. ANTHROPIC_API_KEY — required for answer generation.
   3. Optionally set COHERE_API_KEY for reranking (or pass --no-rerank).
 
 Usage examples:
@@ -41,7 +42,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import config
 from src.app.rag_pipeline.context_builder import ContextConfig
-from src.app.rag_pipeline.llm_service import LLMConfig
+from src.app.rag_pipeline.llm_service import PROVIDER_API_KEY_ENV, LLMConfig
 from src.app.rag_pipeline.query_understanding import QueryConfig
 from src.app.rag_pipeline.rag_pipeline_orchestrator import RAGPipelineConfig, RAGPipelineOrchestrator
 from src.app.rag_pipeline.reranker import RerankerConfig
@@ -93,8 +94,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--model",
-        default="llama-3.1-8b-instant",
-        help="Groq model name",
+        default=config.LLM_MODEL,
+        help="Model name for the configured provider (default: config.LLM_MODEL)",
+    )
+    parser.add_argument(
+        "--provider",
+        default=config.LLM_PROVIDER,
+        choices=sorted(PROVIDER_API_KEY_ENV),
+        help="LLM provider (default: config.LLM_PROVIDER)",
     )
     parser.add_argument(
         "--max-tokens",
@@ -136,6 +143,7 @@ def main() -> None:
             include_source=True,
         ),
         llm_config=LLMConfig(
+            provider=args.provider,
             model_name=args.model,
             max_tokens=args.max_tokens,
         ),

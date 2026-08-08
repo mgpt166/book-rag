@@ -231,11 +231,12 @@ class TestLLMFailure:
 class TestAPIKeyErrors:
 
     @patch("src.app.rag_pipeline.llm_service.os.getenv", return_value=None)
-    def test_missing_groq_api_key_raises_environment_error(self, mock_getenv):
-        """_get_client() must raise EnvironmentError when GROQ_API_KEY is absent."""
+    def test_missing_llm_api_key_raises_environment_error(self, mock_getenv):
+        """_get_client() must raise EnvironmentError when the provider's key is absent."""
         from src.app.rag_pipeline.llm_service import LLMService, LLMConfig
-        service = LLMService(LLMConfig())
-        with pytest.raises(EnvironmentError, match="GROQ_API_KEY"):
+        config = LLMConfig()
+        service = LLMService(config)
+        with pytest.raises(EnvironmentError, match=config.api_key_env):
             service._get_client()
 
     def test_missing_cohere_api_key_falls_back_gracefully(self):

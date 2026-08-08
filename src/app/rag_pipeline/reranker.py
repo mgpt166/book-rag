@@ -65,6 +65,11 @@ class RerankerService:
         self._config = config or RerankerConfig()
         self._client = None   # Lazy initialisation
 
+    @property
+    def top_n(self) -> int:
+        """Configured number of chunks to keep — the default when no override is given."""
+        return self._config.top_n
+
     # ── Lazy client initialisation ─────────────────────────────────────────────
 
     def _get_client(self):
@@ -85,40 +90,53 @@ class RerankerService:
 
     # ── Public interface ───────────────────────────────────────────────────────
 
-    def rerank(self, query: str, chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
+    def rerank(
+        self,
+        query: str,
+        chunks: list[RetrievedChunk],
+        top_n: Optional[int] = None,
+        enabled: Optional[bool] = None,
+    ) -> list[RetrievedChunk]:
         """
         Rerank the retrieved chunks and return the top_n most relevant.
 
         Args:
-            query:  The processed user query.
-            chunks: List of RetrievedChunk objects from the retriever.
+            query:   The processed user query.
+            chunks:  List of RetrievedChunk objects from the retriever.
+            top_n:   Overrides the configured top_n for this call only.
+            enabled: Overrides the configured enabled flag for this call only.
+                     Together these let a single shared service instance serve
+                     per-request values without rebuilding the Cohere client.
 
         Returns:
             Top-n RetrievedChunk objects sorted by rerank score descending.
             Falls back to the first top_n chunks on API failure.
         """
+        effective_top_n = top_n if top_n is not None else self._config.top_n
+        effective_enabled = enabled if enabled is not None else self._config.enabled
+
         logger.info("─" * 60)
         logger.info("STEP 3/7  RERANK")
         logger.info(
-            f"  Input : {len(chunks)} chunk(s)  ->  top_n={self._config.top_n}"
+            f"  Input : {len(chunks)} chunk(s)  ->  top_n={effective_top_n}"
         )
 
         if not chunks:
             logger.warning("Reranker received 0 chunks — nothing to rerank")
             return []
 
-        if not self._config.enabled:
+        if not effective_enabled:
             logger.info("Reranking disabled — returning first top_n chunks")
-            return chunks[: self._config.top_n]
+            return chunks[:effective_top_n]
 
         # Fall back to first top_n if reranking fails
         try:
-            reranked = self._call_cohere(query, chunks)
+            reranked = self._call_cohere(query, chunks, effective_top_n)
         except Exception as exc:
             logger.warning(
                 f"Cohere rerank failed ({exc}) — falling back to retriever order"
             )
-            reranked = chunks[: self._config.top_n]
+            reranked = chunks[:effective_top_n]
 
         logger.info(
             f"STEP 3 DONE  {len(reranked)} chunk(s) after reranking  |  "
@@ -129,7 +147,7 @@ class RerankerService:
     # ── Internal helpers ───────────────────────────────────────────────────────
 
     def _call_cohere(
-        self, query: str, chunks: list[RetrievedChunk]
+        self, query: str, chunks: list[RetrievedChunk], top_n: Optional[int] = None
     ) -> list[RetrievedChunk]:
         """Call the Cohere Rerank API and return top_n chunks."""
         client = self._get_client()
@@ -139,7 +157,7 @@ class RerankerService:
             query=query,
             documents=documents,
             model=self._config.model,
-            top_n=self._config.top_n,
+            top_n=top_n if top_n is not None else self._config.top_n,
         )
 
         reranked: list[RetrievedChunk] = []
